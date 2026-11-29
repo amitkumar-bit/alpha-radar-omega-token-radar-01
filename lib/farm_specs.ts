@@ -47,19 +47,20 @@ export function classifyNonWatchlist(p: any, r: ReturnType<typeof routeChain>) {
   }
   const isC = /Curators|Allocator|Liquidity Manager|Yield/i.test(c), isB = /Basis/i.test(c);
   const isR = /RWA|CeDeFi/i.test(c), isD = /Deriv|Options/i.test(c), isX = /Dexs/i.test(c);
+  const isBr = /Bridge/i.test(c), isWr = /Wrapper|Anchor BTC|Decentralized BTC/i.test(c), isCh = /^Chain$/i.test(c);
   return {
-    mechanism: isC ? `Curated vault via ${p.name}.` : isB ? 'Delta-neutral spot+perp vault.' : isR ? 'Tokenized RWA vault.' : isD ? 'Perp/orderbook liquidity vault.' : isX ? `DEX LP/swaps on ${p.name}.` : `${c} on ${p.name} (${ch}).`,
-    assets: isX ? 'USDC/pair' : 'USDC/ETH',
-    min_viable_usd: eth ? 1000 : isR || isD ? 250 : 100,
+    mechanism: isC ? `Curated vault via ${p.name}.` : isB ? 'Delta-neutral spot+perp vault.' : isR ? 'Tokenized RWA vault.' : isD ? 'Perp/orderbook liquidity vault.' : isX ? `DEX LP/swaps on ${p.name}.` : isBr ? `Cross-chain bridge liquidity/routing on ${p.name}.` : isWr ? `Wrapped/anchored asset reserve (${c}) on ${p.name}.` : `${c} on ${p.name} (${ch}).`,
+    assets: isWr ? 'BTC/USDC wrapper' : isX ? 'USDC/pair' : 'USDC/ETH',
+    min_viable_usd: eth ? 1000 : isR || isD || isWr ? 250 : 100,
     lockup_days: isB || isR ? 45 : 30,
     tx_count: isD ? 6 : 4,
     bridge_exit_usd: r.defBridge,
     slippage_bps: isD || isX ? 20 : 10,
     yield_bearing_collateral: isB || isR || /Yield/i.test(c),
-    non_farm_flag: isR ? 'CHECK RWA KYC' : /Payments|Indexes/i.test(c) ? 'VERIFY TOKEN PLANS' : null,
+    non_farm_flag: isBr ? 'CROSS-CHAIN BRIDGE' : isWr ? 'WRAPPER / RESERVE' : isCh ? 'CHAIN INFRA CATEGORY' : /CeDeFi/i.test(c) ? 'CEDEFI CUSTODY RISK' : isR ? 'CHECK RWA KYC' : /Payments|Indexes/i.test(c) ? 'VERIFY TOKEN PLANS' : null,
     kyc_or_geo: isR ? 'Primary mint may need KYC' : 'Check UI terms',
     exit_mechanics: isR ? 'T+1..T+7 settlement or DEX swap.' : `Redeem to base on ${ch}.`,
-    key_risks: isD ? 'Trader PnL/funding.' : isR ? 'KYC/custody.' : 'Contract/queue risk.',
+    key_risks: isD ? 'Trader PnL/funding.' : isBr || isWr ? 'Bridge/custodian wrapper risk.' : isR ? 'KYC/custody.' : 'Contract/queue risk.',
     unknowns: 'Points & unconfirmed drop.',
     steps: mk([
       ['VERIFY', `Check ${p.name} contract & ${ch} depth`, 'Read-only', 15, 'Open'],
@@ -75,6 +76,9 @@ export function buildAllSpecs(snapshot: any, watchlistSpecs: Record<string, any>
     const wl = watchlistSpecs[p.slug];
     const rt = routeChain(p.chains, wl?.preferred_chain);
     const sp = wl || classifyNonWatchlist(p, rt);
+    const plan_source = wl
+      ? (/Single-sided deposit into curated lending\/vault tranches managed by/.test(wl.mechanism) ? 'WL Curator Template' : 'WL Verified Research')
+      : 'Category Template';
     const br = +(sp.bridge_exit_usd ?? rt.defBridge), gas = fx(sp.tx_count * rt.txGas), tot = fx(gas + br);
     const minV = Math.ceil(Math.max(sp.min_viable_usd || 100, Math.ceil(tot / Math.max(0.005, 0.05 - sp.slippage_bps * 2e-4))) / 25) * 25;
     const t30 = p.tvl_usd * 0.7, tLab = t30 >= 1e9 ? `$${(t30 / 1e9).toFixed(2)}B` : `$${(t30 / 1e6).toFixed(1)}M`;
@@ -92,6 +96,7 @@ export function buildAllSpecs(snapshot: any, watchlistSpecs: Record<string, any>
       ...sp,
       preferred_chain: rt.chain,
       precomputed_farm: {
+        plan_source,
         routed_chain: rt.chain, gas_tier: rt.tier, min_viable_usd: minV, gas_4w_usd: gas, bridge_exit_usd: br,
         slippage_bps: sp.slippage_bps, lockup_days: sp.lockup_days, hours: hrs, yield_bearing: !!sp.yield_bearing_collateral,
         assets: sp.assets, mechanism: sp.mechanism, tvl_trigger_usd: Math.round(t30), tvl_trigger_label: tLab,

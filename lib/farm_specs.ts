@@ -12,60 +12,89 @@ export function routeChain(chains: string[] | undefined, pref?: string) {
   return { chain, tier, txGas: tier === 1 ? 0.15 : tier === 2 ? 0.65 : 6.0, defBridge: tier === 1 ? 1.5 : tier === 2 ? 3.0 : 12.0 };
 }
 
+const fmtUsd = (n: number) => (n >= 1e9 ? `$${(n / 1e9).toFixed(2)}B` : n >= 1e6 ? `$${(n / 1e6).toFixed(1)}M` : `$${(n / 1e3).toFixed(0)}K`);
+
 export function classifyNonWatchlist(p: any, r: ReturnType<typeof routeChain>) {
   const c = p.category || 'DeFi', eth = r.tier === 3, ch = r.chain;
+  const tvlStr = fmtUsd(Number(p.tvl_usd || 0)), t70 = fmtUsd(Number(p.tvl_usd || 0) * 0.7);
+  const alt = (Array.isArray(p.chains) ? p.chains : []).filter((x: string) => x !== ch).slice(0, 3);
+  const alts = alt.length ? ` (alts: ${alt.join(', ')})` : '';
+  const chg = Number.isFinite(p.change_7d) ? `${p.change_7d >= 0 ? '+' : ''}${Number(p.change_7d).toFixed(1)}% 7d` : 'N/A 7d';
+  const flowWarn = Number(p.change_7d) <= -10 ? `; wait for ${chg} outflow to stabilize` : '';
   const mk = (steps: [string, string, string, number, string][]) =>
     steps.map(([label, action, asset, time_min, verify]) => ({ label, action, asset, time_min, verify }));
+
   if (c === 'Prediction Market') {
     return {
-      mechanism: 'CLOB binary YES/NO shares in USDC.e (orderbook only).',
-      assets: 'USDC.e/USDC', min_viable_usd: 150, lockup_days: 30, tx_count: 5,
+      mechanism: `${p.name} CLOB binary YES/NO markets on ${ch}${alts} (${tvlStr} TVL, ${chg}; snapshot category playbook).`,
+      assets: 'USDC.e / USDC', min_viable_usd: 150, lockup_days: 30, tx_count: 5,
       bridge_exit_usd: r.defBridge, slippage_bps: 30, yield_bearing_collateral: false,
-      non_farm_flag: 'GEO-BLOCK / NO AMM LP', kyc_or_geo: 'Geo-blocked jurisdictions',
-      exit_mechanics: 'Sell CLOB shares or redeem $1.', key_risks: 'Oracle/geo risk.', unknowns: 'Unconfirmed token plans.',
+      non_farm_flag: 'GEO-BLOCK / NO AMM LP', kyc_or_geo: 'Check geo-fenced jurisdictions in live UI',
+      exit_mechanics: `Cancel unfilled limit orders and redeem settled $1.00 outcome shares on ${ch}.`,
+      key_risks: 'UMA/oracle dispute risk, binary resolution tail loss, and restricted jurisdiction terms.',
+      unknowns: 'Unconfirmed airdrop eligibility, volume vs open-interest point weights, and live fee rebate schedule.',
       steps: mk([
-        ['CHECK', `Verify jurisdiction & UMA rules on ${ch}`, 'Read-only', 15, 'Clear'],
-        ['FUND', `Bridge USDC.e & gas onto ${ch}`, 'USDC.e', 15, 'Settled'],
-        ['TRADE', 'Place maker YES/NO CLOB orders (orderbook only)', 'USDC.e', 45, 'Live'],
-        ['EXIT', 'Sell shares or redeem $1 outcomes', 'USDC.e', 15, 'Settled'],
+        ['CHECK', `Verify jurisdiction access, resolver rules, and open interest on ${p.name} (${ch})`, 'Read-only check', 15, 'Eligible & clear'],
+        ['FUND', `Bridge USDC.e + native gas to ${ch}${alts}`, 'USDC.e / Gas', 15, 'Balance confirmed'],
+        ['TRADE', `Post passive maker YES/NO CLOB orders in active ${p.name} markets (avoid taker churn${flowWarn})`, 'USDC.e shares', 45, 'Orders resting'],
+        ['EXIT', `Close unmatched quotes and redeem settled outcome shares to USDC on ${ch}`, 'USDC.e -> USDC', 15, 'USDC settled'],
       ]),
     };
   }
   if (c === 'Uncollateralized Lending') {
     return {
-      mechanism: 'Single-sided USDC credit pool (NO borrower LTV minting).',
-      assets: 'USDC', min_viable_usd: eth ? 1000 : 250, lockup_days: 45, tx_count: 4,
+      mechanism: `${p.name} single-sided credit pool on ${ch}${alts} (${tvlStr} TVL, ${chg}; snapshot category playbook).`,
+      assets: 'USDC credit LP', min_viable_usd: eth ? 1000 : 250, lockup_days: 45, tx_count: 4,
       bridge_exit_usd: r.defBridge, slippage_bps: 5, yield_bearing_collateral: false,
-      non_farm_flag: 'CREDIT DEFAULT RISK', kyc_or_geo: 'Credit screening',
-      exit_mechanics: 'Withdraw idle USDC or queue.', key_risks: 'Default/lockup.', unknowns: 'Unconfirmed distribution terms.',
+      non_farm_flag: 'CREDIT DEFAULT RISK', kyc_or_geo: 'Borrower/lender KYC may apply',
+      exit_mechanics: `Request redemption from idle pool liquidity or queue until borrower repayments settle on ${ch}.`,
+      key_risks: 'Uncollateralized borrower default, withdrawal queue lockups, and first-loss pool impairment.',
+      unknowns: 'Borrower delinquency aging, utilization buffer, and unconfirmed native token incentives.',
       steps: mk([
-        ['AUDIT', `Check borrower defaults & liquidity on ${ch}`, 'Read-only', 20, 'Verified'],
-        ['SUPPLY', `Deposit USDC into ${p.name}`, 'USDC', 15, 'Receipt'],
-        ['EXIT', 'Withdraw USDC or clear queue', 'USDC', 15, 'Settled'],
+        ['AUDIT', `Inspect borrower default history, utilization rate, and exit queue on ${p.name} (${ch})`, 'Read-only check', 20, 'Clean delinquency'],
+        ['FUND', `Stage USDC + gas buffer on ${ch}${alts}`, 'USDC / Gas', 10, 'Gas ready'],
+        ['SUPPLY', `Deposit USDC into junior/senior credit tranche on ${p.name}${flowWarn}`, 'USDC -> Pool LP', 15, 'LP token minted'],
+        ['EXIT', `Submit redemption request and withdraw USDC once pool liquidity clears on ${ch}`, 'Pool LP -> USDC', 15, 'USDC settled'],
       ]),
     };
   }
-  const isC = /Curators|Allocator|Liquidity Manager|Yield/i.test(c), isB = /Basis/i.test(c);
+  const isC = /Curators|Allocator|Liquidity Manager|Yield|Farm/i.test(c), isB = /Basis/i.test(c);
   const isR = /RWA|CeDeFi/i.test(c), isD = /Deriv|Options/i.test(c), isX = /Dexs/i.test(c);
-  const isBr = /Bridge/i.test(c), isWr = /Wrapper|Anchor BTC|Decentralized BTC/i.test(c), isCh = /^Chain$/i.test(c);
+  const isL = /Lending|CDP/i.test(c), isBr = /Bridge/i.test(c), isWr = /Wrapper|Anchor BTC|Decentralized BTC|Stablecoin/i.test(c), isCh = /^Chain$/i.test(c);
+  const minV = eth ? 1000 : isR || isD || isWr ? 250 : 100;
+  const asset = isWr ? 'Wrapped BTC / Stable' : isX ? 'USDC / Major LP' : isD ? 'USDC margin / Vault LP' : isL ? 'USDC / Blue-chip collat' : isR ? 'USDC / T-Bill RWA' : 'USDC / ETH';
+  const nf = isBr ? 'CROSS-CHAIN BRIDGE' : isWr ? 'WRAPPER / RESERVE' : isCh ? 'CHAIN INFRA CATEGORY' : /CeDeFi/i.test(c) ? 'CEDEFI CUSTODY RISK' : isR ? 'CHECK RWA KYC' : /Payments|Indexes|Staking Pool|Restaking|Dual-Token|Card|OTC/i.test(c) ? 'VERIFY TOKEN PLANS' : null;
+  const mech = isC ? `${p.name} curated yield/vault allocator (${c}) on ${ch}${alts} (${tvlStr} TVL, ${chg}; snapshot category playbook).`
+    : isB ? `${p.name} delta-neutral basis vault pairing spot carry with perp short hedge on ${ch}${alts} (${tvlStr} TVL, ${chg}).`
+    : isR ? `${p.name} tokenized RWA/CeDeFi yield vault on ${ch}${alts} (${tvlStr} TVL, ${chg}).`
+    : isD ? `${p.name} perp/options margin & liquidity vault (${c}) on ${ch}${alts} (${tvlStr} TVL, ${chg}).`
+    : isL ? `${p.name} overcollateralized lending/CDP market (${c}) on ${ch}${alts} (${tvlStr} TVL, ${chg}).`
+    : isX ? `${p.name} AMM/CLOB liquidity pool & spot routing on ${ch}${alts} (${tvlStr} TVL, ${chg}).`
+    : `${p.name} ${c} protocol on ${ch}${alts} (${tvlStr} TVL, ${chg}; snapshot category playbook).`;
+  const prepAct = isD ? `Audit ${p.name} vault PnL share, open interest cap, and funding skew on ${ch}`
+    : isL ? `Inspect ${p.name} collateral factors, oracle feeds, and bad-debt buffer on ${ch}`
+    : isX ? `Compare ${p.name} active tick range, pool fee tier, and impermanent loss depth on ${ch}`
+    : isB || isR ? `Verify ${p.name} custodian/hedge counterparty, redemption T+days, and KYC gate on ${ch}`
+    : `Verify ${p.name} smart-contract audits, withdrawal queue, and cap limits on ${ch} (${tvlStr} TVL)`;
+  const depAct = isD ? `Allocate >=$${minV} USDC margin/LP into ${p.name} on ${ch}${flowWarn}`
+    : isL ? `Supply >=$${minV} single-sided ${asset} into active ${p.name} market on ${ch} (no recursive loop)`
+    : isX ? `Seed >=$${minV} wide-range or correlated-pair LP into ${p.name} on ${ch}${flowWarn}`
+    : `Deposit >=$${minV} ${asset} into ${p.name} core vault on ${ch}${flowWarn}`;
   return {
-    mechanism: isC ? `Curated vault via ${p.name}.` : isB ? 'Delta-neutral spot+perp vault.' : isR ? 'Tokenized RWA vault.' : isD ? 'Perp/orderbook liquidity vault.' : isX ? `DEX LP/swaps on ${p.name}.` : isBr ? `Cross-chain bridge liquidity/routing on ${p.name}.` : isWr ? `Wrapped/anchored asset reserve (${c}) on ${p.name}.` : `${c} on ${p.name} (${ch}).`,
-    assets: isWr ? 'BTC/USDC wrapper' : isX ? 'USDC/pair' : 'USDC/ETH',
-    min_viable_usd: eth ? 1000 : isR || isD || isWr ? 250 : 100,
-    lockup_days: isB || isR ? 45 : 30,
-    tx_count: isD ? 6 : 4,
-    bridge_exit_usd: r.defBridge,
-    slippage_bps: isD || isX ? 20 : 10,
-    yield_bearing_collateral: isB || isR || /Yield/i.test(c),
-    non_farm_flag: isBr ? 'CROSS-CHAIN BRIDGE' : isWr ? 'WRAPPER / RESERVE' : isCh ? 'CHAIN INFRA CATEGORY' : /CeDeFi/i.test(c) ? 'CEDEFI CUSTODY RISK' : isR ? 'CHECK RWA KYC' : /Payments|Indexes/i.test(c) ? 'VERIFY TOKEN PLANS' : null,
-    kyc_or_geo: isR ? 'Primary mint may need KYC' : 'Check UI terms',
-    exit_mechanics: isR ? 'T+1..T+7 settlement or DEX swap.' : `Redeem to base on ${ch}.`,
-    key_risks: isD ? 'Trader PnL/funding.' : isBr || isWr ? 'Bridge/custodian wrapper risk.' : isR ? 'KYC/custody.' : 'Contract/queue risk.',
-    unknowns: 'Points & unconfirmed drop.',
+    mechanism: mech,
+    assets: asset, min_viable_usd: minV, lockup_days: isB || isR ? 45 : 30, tx_count: isD ? 6 : 4,
+    bridge_exit_usd: r.defBridge, slippage_bps: isD || isX ? 20 : 10,
+    yield_bearing_collateral: isB || isR || /Yield|Curators|Allocator|Lending/i.test(c),
+    non_farm_flag: nf,
+    kyc_or_geo: isR ? 'Primary RWA mint may require KYC/accreditation; check secondary DEX exit' : 'Check UI geo/sanctions screening before deposit',
+    exit_mechanics: isR ? `Redeem via T+1..T+7 RWA settlement or secondary pool swap on ${ch}; trigger <${t70}.` : `Withdraw LP/vault receipt to base asset on ${ch}; trigger <${t70}.`,
+    key_risks: isD ? 'Vault counterparty to winning traders, negative funding bleed, and OI skew.' : isL ? 'Utilization lockup at 100% borrow cap, oracle lag, or collateral depeg.' : isBr || isWr ? 'Cross-chain bridge/custodian wrapper depeg or pause risk.' : isR ? 'Off-chain issuer custody, T+N settlement lag, and KYC gating.' : `Smart-contract bug, queue delay, and ${chg} TVL variability.`,
+    unknowns: 'Points formula, Sybil filters, vesting cliffs, and whether a native token launch occurs.',
     steps: mk([
-      ['VERIFY', `Check ${p.name} contract & ${ch} depth`, 'Read-only', 15, 'Open'],
-      ['DEPLOY', `Allocate into ${p.name} on ${ch}`, isX ? 'USDC/pair' : 'USDC', 20, 'Receipt'],
-      ['EXIT', `Unwind back to USDC on ${ch}`, 'USDC', 15, 'Settled'],
+      ['PREP', prepAct, 'Read-only check', 15, 'Contract & queue clear'],
+      ['FUND', `Bridge >=$${minV} ${asset} + gas onto ${ch}${alts}`, asset, 10, 'Drag <5% of capital'],
+      ['DEPLOY', depAct, asset, 15, 'Receipt / position active'],
+      ['EXIT', `Unwind ${p.name} receipt back to base asset on ${ch} if triggered or after lockup`, asset, 15, 'Base asset settled'],
     ]),
   };
 }
@@ -77,8 +106,8 @@ export function buildAllSpecs(snapshot: any, watchlistSpecs: Record<string, any>
     const rt = routeChain(p.chains, wl?.preferred_chain);
     const sp = wl || classifyNonWatchlist(p, rt);
     const plan_source = wl
-      ? (/Single-sided deposit into curated lending\/vault tranches managed by/.test(wl.mechanism) ? 'WL Curator Template' : 'WL Verified Research')
-      : 'Category Template';
+      ? (/Single-sided deposit into curated lending\/vault tranches managed by/.test(wl.mechanism) ? 'WL Curator Playbook' : 'WL Verified Research')
+      : 'Category Playbook';
     const br = +(sp.bridge_exit_usd ?? rt.defBridge), gas = fx(sp.tx_count * rt.txGas), tot = fx(gas + br);
     const minV = Math.ceil(Math.max(sp.min_viable_usd || 100, Math.ceil(tot / Math.max(0.005, 0.05 - sp.slippage_bps * 2e-4))) / 25) * 25;
     const t30 = p.tvl_usd * 0.7, tLab = t30 >= 1e9 ? `$${(t30 / 1e9).toFixed(2)}B` : `$${(t30 / 1e6).toFixed(1)}M`;
